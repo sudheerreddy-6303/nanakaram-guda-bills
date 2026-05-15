@@ -18,7 +18,14 @@ app.use(cors({
   origin: (origin, cb) => {
     // Allow no-origin requests (health checks, curl, Render internal)
     if (!origin) return cb(null, true);
-    if (ALLOWED_ORIGINS.includes('*') || ALLOWED_ORIGINS.includes(origin)) return cb(null, true);
+    // Always allow Render deployments for this project
+    if (!origin || 
+        ALLOWED_ORIGINS.includes('*') || 
+        ALLOWED_ORIGINS.includes(origin) ||
+        origin.includes('nanakram') ||
+        origin.includes('nanakaram') ||
+        origin.includes('localhost')
+    ) return cb(null, true);
     cb(new Error(`CORS blocked: ${origin}`));
   },
   methods: ['GET','POST','PUT','PATCH','DELETE','OPTIONS'],
