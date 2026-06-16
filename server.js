@@ -98,20 +98,15 @@ const pool = mysql.createPool({
 async function initDB() {
   const conn = await pool.getConnection();
   try {
-    console.log('Setting up fresh tables for nanakramguda_bills...');
+    console.log('Ensuring tables exist for nanakramguda_bills (data-safe)...');
 
-    // DROP all tables in correct order (FK safe)
-    await conn.execute('SET FOREIGN_KEY_CHECKS = 0');
-    await conn.execute('DROP TABLE IF EXISTS bills');
-    await conn.execute('DROP TABLE IF EXISTS voucher_counter');
-    await conn.execute('DROP TABLE IF EXISTS dropdown_options');
-    await conn.execute('DROP TABLE IF EXISTS users');
-    await conn.execute('SET FOREIGN_KEY_CHECKS = 1');
-    console.log('Old tables dropped (if any).');
+    // ⚠️ NO DROP TABLE here. Dropping tables on every startup is what was
+    // wiping all data whenever the free-tier server slept and cold-started.
+    // We only CREATE IF NOT EXISTS, so existing data is preserved.
 
     // CREATE users table
     await conn.execute(`
-      CREATE TABLE users (
+      CREATE TABLE IF NOT EXISTS users (
         id          INT AUTO_INCREMENT PRIMARY KEY,
         username    VARCHAR(50)  NOT NULL UNIQUE,
         password    VARCHAR(255) NOT NULL,
@@ -126,7 +121,7 @@ async function initDB() {
 
     // CREATE bills table
     await conn.execute(`
-      CREATE TABLE bills (
+      CREATE TABLE IF NOT EXISTS bills (
         id              INT AUTO_INCREMENT PRIMARY KEY,
         voucher_no      VARCHAR(30)   NOT NULL UNIQUE,
         date            DATE          NOT NULL,
@@ -156,17 +151,19 @@ async function initDB() {
 
     // CREATE voucher_counter table
     await conn.execute(`
-      CREATE TABLE voucher_counter (
+      CREATE TABLE IF NOT EXISTS voucher_counter (
         id      INT PRIMARY KEY DEFAULT 1,
         counter INT NOT NULL DEFAULT 0
       )
     `);
-    await conn.execute('INSERT INTO voucher_counter VALUES (1, 0)');
-    console.log('Table created: voucher_counter (starts at VCH-001)');
+    // Seed counter row only if it doesn't already exist (INSERT IGNORE on PK).
+    // This keeps your running voucher number across restarts.
+    await conn.execute('INSERT IGNORE INTO voucher_counter VALUES (1, 0)');
+    console.log('Table ready: voucher_counter');
 
     // CREATE dropdown_options table
     await conn.execute(`
-      CREATE TABLE dropdown_options (
+      CREATE TABLE IF NOT EXISTS dropdown_options (
         id         INT AUTO_INCREMENT PRIMARY KEY,
         field_name VARCHAR(50)  NOT NULL,
         value      VARCHAR(255) NOT NULL,
@@ -176,18 +173,25 @@ async function initDB() {
     `);
     console.log('Table created: dropdown_options');
 
-    // Seed default users
-    const seedUser = async (username, password, display, role, site) => {
-      const hash = await bcrypt.hash(password, 10);
-      await conn.execute(
-        'INSERT INTO users (username, password, display, role, site) VALUES (?,?,?,?,?)',
-        [username, hash, display, role, site || null]
-      );
-      console.log('Seeded user: ' + username + ' (' + role + ')');
-    };
-    await seedUser('admin', 'admin@123', 'Administrator', 'admin', null);
-    await seedUser('ramya', 'user@123',  'Ramya',         'user',  'Nanakram Guda');
-    await seedUser('teja',  'user@123',  'Teja',          'user',  'Nanakram Guda');
+    // Seed default users — ONLY if the users table is currently empty.
+    // This means a real first-time setup gets the defaults, but on every
+    // later restart we leave existing users (and their changed passwords) alone.
+    const [[{ userCount }]] = await conn.execute('SELECT COUNT(*) AS userCount FROM users');
+    if (userCount === 0) {
+      const seedUser = async (username, password, display, role, site) => {
+        const hash = await bcrypt.hash(password, 10);
+        await conn.execute(
+          'INSERT INTO users (username, password, display, role, site) VALUES (?,?,?,?,?)',
+          [username, hash, display, role, site || null]
+        );
+        console.log('Seeded user: ' + username + ' (' + role + ')');
+      };
+      await seedUser('admin', 'admin@123', 'Administrator', 'admin', null);
+      await seedUser('ramya', 'user@123',  'Ramya',         'user',  'Nanakram Guda');
+      await seedUser('teja',  'user@123',  'Teja',          'user',  'Nanakram Guda');
+    } else {
+      console.log(`Users already exist (${userCount}) — skipping default seed.`);
+    }
 
     // Seed dropdown options
     const SEED_OPTS = [
