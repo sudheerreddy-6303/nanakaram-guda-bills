@@ -130,6 +130,7 @@ async function initDB() {
         category        VARCHAR(100),
         sub_category    VARCHAR(100),
         vendor          VARCHAR(255),
+        vendor_company  VARCHAR(255),
         paid_by         VARCHAR(100),
         payment_mode    VARCHAR(80)   DEFAULT 'Cash',
         amount          DECIMAL(12,2) NOT NULL DEFAULT 0,
@@ -148,6 +149,26 @@ async function initDB() {
       )
     `);
     console.log('Table created: bills');
+
+    // MIGRATION: add vendor_company column to bills if it doesn't exist yet
+    // (CREATE TABLE IF NOT EXISTS won't add new columns to an already-existing table)
+    try {
+      const [col] = await conn.execute(
+        `SELECT COUNT(*) AS c
+           FROM information_schema.COLUMNS
+          WHERE TABLE_SCHEMA = DATABASE()
+            AND TABLE_NAME = 'bills'
+            AND COLUMN_NAME = 'vendor_company'`
+      );
+      if (col[0].c === 0) {
+        await conn.execute('ALTER TABLE bills ADD COLUMN vendor_company VARCHAR(255) AFTER vendor');
+        console.log('Migration: added column bills.vendor_company');
+      } else {
+        console.log('Migration: bills.vendor_company already exists — skipping');
+      }
+    } catch (mErr) {
+      console.error('Migration (vendor_company) warning:', mErr.message);
+    }
 
     // CREATE voucher_counter table
     await conn.execute(`
@@ -373,9 +394,9 @@ app.get('/api/bills', requireAuth, async (req, res) => {
     let params = [];
 
     if (search) {
-      where.push('(b.description LIKE ? OR b.vendor LIKE ? OR b.voucher_no LIKE ? OR b.notes LIKE ?)');
+      where.push('(b.description LIKE ? OR b.vendor LIKE ? OR b.vendor_company LIKE ? OR b.voucher_no LIKE ? OR b.notes LIKE ?)');
       const s = `%${search}%`;
-      params.push(s, s, s, s);
+      params.push(s, s, s, s, s);
     }
     if (category)     { where.push('b.category = ?');      params.push(category); }
     if (payment_mode) { where.push('b.payment_mode = ?');  params.push(payment_mode); }
@@ -388,7 +409,7 @@ app.get('/api/bills', requireAuth, async (req, res) => {
 
     const [rows] = await pool.execute(
       `SELECT b.id, b.voucher_no, b.date, b.description, b.purpose_site,
-              b.category, b.sub_category, b.vendor, b.paid_by, b.payment_mode,
+              b.category, b.sub_category, b.vendor, b.vendor_company, b.paid_by, b.payment_mode,
               b.amount, b.gst_tax, b.bill_attached, b.approved_by, b.notes,
               b.attachment_name, b.attachment_type, b.submitted_by, b.created_by, b.created_at,
               u.display as created_by_name
@@ -599,10 +620,10 @@ app.post('/api/bills', requireAuth, writeLimiter, async (req, res) => {
     const voucher = await nextVoucher();
     const [r] = await pool.execute(
       `INSERT INTO bills
-       (voucher_no,date,description,purpose_site,category,sub_category,vendor,
+       (voucher_no,date,description,purpose_site,category,sub_category,vendor,vendor_company,
         paid_by,payment_mode,amount,gst_tax,bill_attached,approved_by,notes,
         attachment_name,attachment_data,attachment_type,submitted_by,created_by)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [
         voucher,
         b.date,
@@ -611,6 +632,7 @@ app.post('/api/bills', requireAuth, writeLimiter, async (req, res) => {
         b.category     || '',
         b.sub_category || '',
         b.vendor       || '',
+        b.vendor_company || '',
         b.paid_by      || '',
         b.payment_mode || 'Cash',
         parseFloat(b.amount) || 0,
@@ -646,13 +668,13 @@ app.put('/api/bills/:id', requireAuth, writeLimiter, async (req, res) => {
 
     await pool.execute(
       `UPDATE bills SET
-       date=?,description=?,purpose_site=?,category=?,sub_category=?,vendor=?,
+       date=?,description=?,purpose_site=?,category=?,sub_category=?,vendor=?,vendor_company=?,
        paid_by=?,payment_mode=?,amount=?,gst_tax=?,bill_attached=?,approved_by=?,notes=?,
        attachment_name=?,attachment_data=?,attachment_type=?
        WHERE id=?`,
       [
         b.date, b.description.trim(), b.purpose_site||'', b.category||'', b.sub_category||'',
-        b.vendor||'', b.paid_by||'', b.payment_mode||'Cash',
+        b.vendor||'', b.vendor_company||'', b.paid_by||'', b.payment_mode||'Cash',
         parseFloat(b.amount)||0, b.gst_tax||'', b.bill_attached||'No',
         b.approved_by||'', b.notes||'',
         b.attachment_name||null, b.attachment_data||null, b.attachment_type||null,
